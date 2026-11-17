@@ -1,0 +1,9 @@
+-- API functions
+CREATE OR REPLACE FUNCTION api.login(left TEXT, right TEXT) RETURNS TEXT
+AS
+$$
+BEGIN
+	RETURN left;
+END;
+$$
+LANGUAGE PLPGSQL;
