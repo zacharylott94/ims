@@ -51,3 +51,11 @@ GRANT trusted TO authenticator;
 GRANT USAGE ON SCHEMA api TO trusted;
 GRANT ALL ON api.stock TO trusted;
 GRANT ALL ON api.products TO trusted;
+
+-- User authentication
+CREATE SCHEMA basic_auth;
+CREATE TABLE basic_auth.users (
+	username TEXT PRIMARY KEY,
+	pass TEXT NOT NULL CHECK(length(pass) < 512),
+	role NAME NOT NULL CHECK (length(role) <512)
+);
