@@ -217,7 +217,7 @@ This script generates/regenerates functions in the database
       join api.products on api.products.id = api.stock.product_id 
       join api.units on api.units.id = api.stock.unit
     where
-      api.products.name ilike product
+      api.products.name ilike ( SELECT CONCAT('%', product,'%') )
     ) p;
   $$ LANGUAGE sql;
 

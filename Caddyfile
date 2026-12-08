@@ -1,0 +1,13 @@
+inventory {
+	# Put the postgREST API on a subdirectory
+	handle_path /api/* {
+		# Reverse proxy postgREST to give it a secure connection
+		reverse_proxy localhost:3000
+	}
+
+	# Self sign
+	tls internal
+
+	#Host static files for the frontend
+	file_server
+}
