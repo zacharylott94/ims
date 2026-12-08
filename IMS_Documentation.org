@@ -1,0 +1,324 @@
+#+PROPERTY: header-args :database inventory
+* Scripts
+** Clean Slate
+If we want a clean slate, we can drop the database and then recreate it
+#+NAME: clean
+#+begin_src shell
+dropdb --if-exists inventory;
+createdb inventory;
+#+end_src
+
+#+RESULTS: clean
+
+** Generating Tables 
+Our table script that defines tables is below:
+#+NAME: tables
+#+begin_src sql
+--create our API tables
+CREATE SCHEMA api;
+
+CREATE TABLE IF NOT EXISTS api.products (
+  id SERIAL PRIMARY KEY,
+  name VARCHAR(36) NOT NULL,
+  category VARCHAR(24),
+  price MONEY NOT NULL DEFAULT 0.00);
+
+CREATE TABLE IF NOT EXISTS api.units (
+  id SERIAL PRIMARY KEY,
+  name VARCHAR(12) NOT NULL UNIQUE
+  );
+
+-- List of units that we can track stock as.
+-- likely, 'case' will be the only thing used.
+-- 'unit' is for individual item counts in case
+-- we want to count individual items, like furniture.
+INSERT INTO api.units (id,name) VALUES
+  (1,'case'),
+  (2, 'pounds'),
+  (3, 'unit');
+
+CREATE TABLE IF NOT EXISTS api.stock (
+  product_id int REFERENCES api.products (id), 
+  location VARCHAR(20) NOT NULL,
+  unit int DEFAULT 1 REFERENCES api.units (id), -- default unit is id 1 which is 'case'
+  amount INTEGER NOT NULL,
+  PRIMARY KEY(product_id, location, unit));
+
+-- This table holds expiration dates for products.
+-- Multiple experations per product is allowable.
+CREATE TABLE IF NOT EXISTS api.expiration (
+  product_id int REFERENCES api.products (id),
+  exp date NOT NULL,
+  PRIMARY KEY(product_id,exp));
+#+end_src
+
+#+RESULTS: tables
+| CREATE SCHEMA |
+|---------------|
+| CREATE TABLE  |
+| CREATE TABLE  |
+| INSERT 0 3    |
+| CREATE TABLE  |
+| CREATE TABLE  |
+
+** Roles
+This script sets up roles for the database
+#+NAME: roles
+#+begin_src sql
+  -- Create our API roles
+  DROP ROLE web_anon;
+  CREATE ROLE web_anon NOLOGIN;
+
+  GRANT USAGE ON SCHEMA api TO web_anon;
+  GRANT SELECT ON api.products TO web_anon;
+  GRANT SELECT ON api.stock TO web_anon;
+  GRANT SELECT ON api.units TO web_anon;
+
+  -- The authenticator role is used by PostgREST. It is not a user login.
+  DROP ROLE authenticator;
+  CREATE ROLE authenticator NOINHERIT LOGIN PASSWORD 'mysecretpassword'; --TODO: USE A BETTER PASSWORD, AND DON'T LEAVE THE PASSWORD IN A SCRIPT IN PLAIN TEXT
+  GRANT web_anon TO authenticator;
+
+  -- The trusted user role is for gettin write access to the tables.
+  DROP ROLE trusted;
+  CREATE ROLE trusted NOLOGIN;
+  GRANT trusted TO authenticator;
+
+  GRANT USAGE ON SCHEMA api TO trusted;
+  GRANT ALL ON api.stock TO trusted;
+  GRANT ALL ON api.products TO trusted;
+
+  -- User authentication
+  CREATE SCHEMA basic_auth;
+  CREATE TABLE basic_auth.users (
+    username TEXT PRIMARY KEY,
+    pass TEXT NOT NULL CHECK(length(pass) < 512),
+    role NAME NOT NULL CHECK (length(role) < 512)
+  );
+#+end_src
+
+#+RESULTS: roles
+| DROP ROLE     |
+|---------------|
+| CREATE ROLE   |
+| GRANT         |
+| GRANT         |
+| GRANT         |
+| GRANT         |
+| DROP ROLE     |
+| CREATE ROLE   |
+| GRANT ROLE    |
+| DROP ROLE     |
+| CREATE ROLE   |
+| GRANT ROLE    |
+| GRANT         |
+| GRANT         |
+| GRANT         |
+| CREATE SCHEMA |
+| CREATE TABLE  |
+
+#+RESULTS:
+|---|
+
+** Database Functions
+This script generates/regenerates functions in the database
+#+NAME: dbfunctions
+#+begin_src sql
+  -- API functions
+  CREATE OR REPLACE FUNCTION api.login(left TEXT, right TEXT) RETURNS TEXT
+  AS
+  $$
+  BEGIN
+    RETURN left;
+  END;
+
+  $$
+  LANGUAGE PLPGSQL;
+
+  -- user role foreign key enforcement
+  CREATE OR REPLACE FUNCTION basic_auth.check_role_exists() returns trigger as $$
+  BEGIN
+    IF NOT EXISTS
+      (SELECT 1 FROM pg_roles AS r WHERE r.rolname = new.role)
+    THEN
+      RAISE foreign_key_violation USING message = 'unknown database role:' || new.role;
+    RETURN NULL;
+    END IF;
+    RETURN new;
+  END
+  $$ LANGUAGE plpgsql;
+
+
+
+  DROP TRIGGER IF EXISTS ensure_user_role_exists ON basic_auth.users;
+  CREATE CONSTRAINT TRIGGER ensure_user_role_exists
+    AFTER INSERT OR UPDATE ON basic_auth.users
+    FOR EACH ROW
+    EXECUTE PROCEDURE basic_auth.check_role_exists();
+
+  -- Password storage
+  CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+  CREATE OR REPLACE FUNCTION basic_auth.encrypt_pass() RETURNS TRIGGER AS $$
+  BEGIN
+    IF
+      tg_op = 'INSERT' OR new.pass <> old.pass
+    THEN
+      new.pass = crypt(new.pass, gen_salt('bf'));
+    END IF;
+    RETURN new;
+  END
+  $$ LANGUAGE plpgsql;
+
+  CREATE OR REPLACE TRIGGER encrypt_pass
+    BEFORE INSERT OR UPDATE ON basic_auth.users
+    FOR EACH ROW
+    EXECUTE PROCEDURE basic_auth.encrypt_pass();
+
+  -- check password
+  CREATE OR REPLACE FUNCTION
+  basic_auth.user_role(username TEXT, pass TEXT) RETURNS NAME
+  LANGUAGE plpgsql AS $$
+  BEGIN
+    RETURN (
+      SELECT role FROM basic_auth.users
+        WHERE users.username = user_role.username
+          AND users.pass = crypt(user_role.pass, users.pass)
+           );
+  END;
+  $$;
+
+  -- offer JSON Web Tokens
+  CREATE EXTENSION IF NOT EXISTS pgjwt;
+  CREATE OR REPLACE FUNCTION api.jwt_test(OUT token TEXT) AS $$
+    SELECT public.sign(
+      row_to_json(r), 'reallyGoodPassword'
+    ) AS token
+    FROM ( 
+      SELECT
+        'my_role'::TEXT as role,
+  	 extract(epoch from now())::integer + 300 AS exp
+         ) r;
+  $$ LANGUAGE sql;
+
+  DROP FUNCTION IF EXISTS api.product_search;
+  CREATE OR REPLACE FUNCTION api.product_search(product TEXT) RETURNS json AS $$
+  SELECT
+    json_agg(p) Product
+  FROM (  
+    select
+      api.products.name as "Product Name",
+      product_id "Product ID",
+      location "Location",
+      api.units.name "Unit",
+      amount "Amount"
+    from 
+      api.stock 
+      join api.products on api.products.id = api.stock.product_id 
+      join api.units on api.units.id = api.stock.unit
+    where
+      api.products.name ilike product
+    ) p;
+  $$ LANGUAGE sql;
+
+#+end_src
+
+#+RESULTS: dbfunctions
+| CREATE FUNCTION  |
+|------------------|
+| CREATE FUNCTION  |
+| DROP TRIGGER     |
+| CREATE TRIGGER   |
+| CREATE EXTENSION |
+| CREATE FUNCTION  |
+| CREATE TRIGGER   |
+| CREATE FUNCTION  |
+| CREATE EXTENSION |
+| CREATE FUNCTION  |
+| DROP FUNCTION    |
+| CREATE FUNCTION  |
+
+** Mock Data
+#+begin_src sql
+INSERT INTO api.products (name) values
+  ('pencils'),
+  ('pens'),
+  ('markers'),
+  ('notebooks');
+
+INSERT INTO api.stock (product_id, location, amount) values
+  (1, '12-01-03', 10),
+  (2, '12-02-02', 5),
+  (3, '13-01-03', 4),
+  (3, '13-01-02', 20),
+  (4, '10-04-02', 10);
+#+end_src
+
+#+RESULTS:
+| INSERT 0 4 |
+|------------|
+| INSERT 0 5 |
+
+* The Tech Stack
+The Inventory Management System is comprised of three major technologies:
+- PostgreSQL as our relational database backend :: This holds our inventory records and login authentication
+- PostgREST as out API middleware :: This exposes our database to the website frontend
+- Caddy as our web server :: This serves up the frontend HTML and Javascript files as well as securely exposing the API for login
+
+** PostgreSQL
+This is the database. It was installed through Debian's package manager using =sudo apt install postgresql=.
+*** Files
+Important files that are used to describe and modify the database are /functions.sql/ and /tables.sql/.
+They can be found in the directory that contains this org file.
+*** Modules
+pgjwt :: used to generate JSON Web Tokens for authentication
+
+** PostgREST
+This is the API middleware. It exposes the *api* schema as a REST API that returns JSON objects.
+It was installed as a standalone binary from https://github.com/PostgREST/postgrest/releases/tag/v16.6
+
+** Caddy
+This is the webserver. It serves two purposes:
+- It provides the frontend through a series of static files
+- It provides a self-signed reverse proxy to PostgREST so that login passwords are not
+sent over the network as plain text
+* Deployment
+The Inventory Management System currently has no standard deployment method.
+- PostgreSQL runs as a daemon on systemd.
+- PostgREST runs manually in a terminal with the command =./postgrest tutorial.conf=.
+- Caddy runs manually in a terminal with the command =sudo caddy run= using a /Caddyfile/ for config.
+The plan is to get all three of these components running under systemd so that they will automatically
+restart if power is lost to the physical computer.
+When this is accomplished, instructions will be written here for future deployment on another machine.
+
+* Notes
+** Table Structure
+The =api.stock= table probably should not have the dates attached to it as that will complicate transferring of product.
+If we attach expiration date to api.products, would it be fine to have duplicate entries? I feel like that would also complicate
+things.
+Maybe we need a table of dates. Something like =product_id,date= that we can join when we need to know expirations. Each row has to be a unique tuple.
+If we want to know date received, that can once again be another table we can join on. In that case, we need an INSERT constraint on api.products that 
+forces an entry to be generated for date_received. This way, we can track multiple receive dates if we want to.
+
+*** Here's work on the SQL statement for joining a query on the front end
+#+begin_src sql 
+select 
+  api.products.name as "Product Name",
+  product_id as "Product ID",
+  location as "Location",
+  api.units.name as "Unit",
+  amount as "Amount" 
+from 
+  api.products 
+  join api.stock on api.products.id = api.stock.product_id 
+  join api.units on api.units.id = api.stock.unit
+where
+  api.products.name ilike '%cil%';
+#+end_src
+
+#+RESULTS:
+| Product Name | Product ID | Location | Unit | Amount |
+|--------------+------------+----------+------+--------|
+| Pencils      |          1 | 13-01-03 | case |     10 |
+| Pencils      |          1 | 13-02-02 | case |      6 |
+
