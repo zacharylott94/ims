@@ -201,8 +201,9 @@ This script generates/regenerates functions in the database
          ) r;
   $$ LANGUAGE sql;
 
+  -- Does a query on product name
   DROP FUNCTION IF EXISTS api.product_search;
-  CREATE OR REPLACE FUNCTION api.product_search(product TEXT) RETURNS json AS $$
+  CREATE OR REPLACE FUNCTION api.product_search(product TEXT, loc TEXT) RETURNS json AS $$
   SELECT
     json_agg(p) Product
   FROM (  
@@ -217,7 +218,9 @@ This script generates/regenerates functions in the database
       join api.products on api.products.id = api.stock.product_id 
       join api.units on api.units.id = api.stock.unit
     where
-      api.products.name ilike ( SELECT CONCAT('%', product,'%') )
+      api.products.name ilike ( SELECT CONCAT('%', product,'%') ) 
+    AND
+      api.stock.location ilike ( SELECT CONCAT('%', loc, '%') )
     ) p;
   $$ LANGUAGE sql;
 
