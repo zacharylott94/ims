@@ -1,100 +1,91 @@
 <html>
-<head>
-  <style>
-    table, th, td {
-	border: 1px solid;
-    }
-  </style>
-<!--  <script src="https://code.jquery.com/jquery-3.8.0.min.js" integrity="sha256-Qsm+tn0R947bY3ltDZv7B00PwaILR61y/Lf7Dz3Gpv4=" crossorigin="anonymous"></script> -->
-<!-- <script src="https://code.jquery.com/jquery-2.2.4.min.js" integrity="sha256-BbhdlvQf/xTY9gja0Dq3HiwQF8LaCRTXxZKRutelT44=" crossorigin="anonymous"></script> -->
-<script src="https://code.jquery.com/jquery-1.12.4.min.js" integrity="sha256-ZosEbRLbNQzLpnKIkEdrPv7lOy9C27hHQ+Xp8a4MxAQ=" crossorigin="anonymous"></script>
-  <script> 
-    function constructTable(selector, list) {
+  <head>
+    <style>
+      table, th, td {
+	        border: 1px solid;
+      }
+    </style>
+    <script src="https://code.jquery.com/jquery-4.1.0.min.js" integrity="sha256-hjRvPkFLO1JGZFMXGrzdpG6TlsHDyjp4PQeqLWRcMzk=" crossorigin="anonymous"></script>
+    <script> 
+      function constructTable(selector, list) {
+          
+          // Remove existing table content
+          $(selector).empty();
 
-            // Remove existing table content
-            $(selector).empty();
+          // Get all unique column names
+          const columns = [];
+          
+          list.forEach(row => {
+              for (const key in row) {
+                  if (!columns.includes(key)) {
+                      columns.push(key);
+                  }
+              }
+          });
 
-            // Get all unique column names
-            const columns = [];
+          // Create the table header
+          const header = $("<tr>");
 
-            list.forEach(row => {
-                for (const key in row) {
-                    if (!columns.includes(key)) {
-                        columns.push(key);
-                    }
-                }
-            });
+          columns.forEach(column => {
+              header.append(
+                  $("<th>").text(column)
+              );
+          });
 
-            // Create the table header
-            const header = $("<tr>");
+          $(selector).append(header);
 
-            columns.forEach(column => {
-                header.append(
-                    $("<th>").text(column)
-                );
-            });
+          // Create table rows
+          list.forEach(item => {
+              const row = $("<tr>");
 
-            $(selector).append(header);
-
-            // Create table rows
-            list.forEach(item => {
-                const row = $("<tr>");
-
-                columns.forEach(column => {
-                    const value =
+              columns.forEach(column => {
+                  const value =
                         item[column] ?? "";
 
-                    row.append(
-                        $("<td>").text(value)
-                    );
-                });
+                  row.append(
+                      $("<td>").text(value)
+                  );
+              });
 
-                $(selector).append(row);
-            });
-        }
+              $(selector).append(row);
+          });
+      }
       function showResponse(responseText, statusText, xhr, $form) {
-	  console.log('showResponse fires');
-	  console.log(responseText, xhr);
-	  constructTable('#results',responseText);
+	        console.log('showResponse fires');
+	        console.log(responseText, xhr);
+	        constructTable('#results',responseText);
 
       };
       function getData() {
-	  
-	  return {
-	      product: document.getElementById("product").value,
-	      loc: document.getElementById("loc").value
-	  }
+	        
+	        return {
+	            product: $("#product").get(0).value,
+	            loc: $("#loc").get(0).value
+	        }
       }
 
       function submitQuery(){
-	  document.getElementById("results").textContent = "If you see this, jquery doesn't work."
-	  $.ajax({
-	      type: "POST",
-	      url: 'https://inventory/api/rpc/product_search',
-	      data: getData(),
-	      success: showResponse,
-	      dataType: 'json'
-	    });
-
+	        $.ajax({
+	            type: "POST",
+	            url: 'https://inventory/api/rpc/product_search',
+	            data: getData(),
+	            success: showResponse,
+	            dataType: 'json'
+	        });
 
       }
-        // wait for the DOM to be loaded 
-        $(document).ready(function() { 
-//	    document.getElementById("button").onclick = submitQuery;
-	 });
-       
+      // wait for the DOM to be loaded 
+      $(document).ready(function() { 
+	        document.getElementById("button").onclick = submitQuery;
+	    });
       
-
     </script> 
-</head> 
-  <form class='myForm' id='myForm'>
-<table>
-<tr><th>Product</th><th>In Location</th><th>To Location</th><th>Count</th></tr>
-<tr><td><input type="text" id="product" name="product"></td><td><input type="text" id="loc" name="loc"></td><!--<td><input type="text" id="to" name="to"></td><td><input type="text" id="count" name="count"></td>--></tr>
-</table>
-<button id="button" type="button">Submit</button>
-</form>
-<h1>Results</h1>
-<div id="results" class='results'>Table goes here</div> 
-<script>document.getElementById("button").onclick = submitQuery;</script>
+  </head> 
+  <table>
+    <tr><th>Product</th><th>In Location</th><th>To Location</th><th>Count</th></tr>
+    <tr><td><input type="text" id="product" name="product"></td><td><input type="text" id="loc" name="loc"></td><td><input type="text" id="to" name="to"></td><td><input type="text" id="count" name="count"></td></tr>
+  </table>
+  <button id="button" type="button">Submit</button>
+  <h1>Results</h1>
+  <div id="results" class='results'>Results will appear here.</div> 
 </html>
