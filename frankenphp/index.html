@@ -2,14 +2,14 @@
 <head>
   <style>
     table, th, td {
-  border: 1px solid;
+	border: 1px solid;
     }
   </style>
-   <script src="https://ajax.googleapis.com/ajax/libs/jquery/1.7/jquery.js"></script> 
-   <script src="https://malsup.github.io/jquery.form.js"></script>
- 
-    <script> 
-      function constructTable(selector, list) {
+<!--  <script src="https://code.jquery.com/jquery-3.8.0.min.js" integrity="sha256-Qsm+tn0R947bY3ltDZv7B00PwaILR61y/Lf7Dz3Gpv4=" crossorigin="anonymous"></script> -->
+<!-- <script src="https://code.jquery.com/jquery-2.2.4.min.js" integrity="sha256-BbhdlvQf/xTY9gja0Dq3HiwQF8LaCRTXxZKRutelT44=" crossorigin="anonymous"></script> -->
+<script src="https://code.jquery.com/jquery-1.12.4.min.js" integrity="sha256-ZosEbRLbNQzLpnKIkEdrPv7lOy9C27hHQ+Xp8a4MxAQ=" crossorigin="anonymous"></script>
+  <script> 
+    function constructTable(selector, list) {
 
             // Remove existing table content
             $(selector).empty();
@@ -58,18 +58,33 @@
 	  constructTable('#results',responseText);
 
       };
+      function getData() {
+	  
+	  return {
+	      product: document.getElementById("product").value,
+	      loc: document.getElementById("loc").value
+	  }
+      }
+
+      function submitQuery(){
+	  document.getElementById("results").textContent = "If you see this, jquery doesn't work."
+	  $.ajax({
+	      type: "POST",
+	      url: 'https://inventory/api/rpc/product_search',
+	      data: getData(),
+	      success: showResponse,
+	      dataType: 'json'
+	    });
+
+
+      }
         // wait for the DOM to be loaded 
         $(document).ready(function() { 
-	    var options = {
-		//target: '#results',
-		success: showResponse,
-		datatype: 'json',
-		type: 'post',
-		url: 'https://inventory/api/rpc/product_search'
-	    };
-            // bind 'myForm' and provide a simple callback function 
-            $('#myForm').ajaxForm(options); 
-        }); 
+//	    document.getElementById("button").onclick = submitQuery;
+	 });
+       
+      
+
     </script> 
 </head> 
   <form class='myForm' id='myForm'>
@@ -77,9 +92,9 @@
 <tr><th>Product</th><th>In Location</th><th>To Location</th><th>Count</th></tr>
 <tr><td><input type="text" id="product" name="product"></td><td><input type="text" id="loc" name="loc"></td><!--<td><input type="text" id="to" name="to"></td><td><input type="text" id="count" name="count"></td>--></tr>
 </table>
-<input type="submit" value="Submit">
+<button id="button" type="button">Submit</button>
 </form>
 <h1>Results</h1>
 <div id="results" class='results'>Table goes here</div> 
-<script src=/index.js></script>
+<script>document.getElementById("button").onclick = submitQuery;</script>
 </html>

@@ -325,3 +325,10 @@ where
 | Pencils      |          1 | 13-01-03 | case |     10 |
 | Pencils      |          1 | 13-02-02 | case |      6 |
 
+** Problems with Safari
+It is looking like Safari will not suppress the default action of reloading the page
+upon form submission. This means using HTML forms is likely not going to be viable.
+I will need to use some other jquery method to grab a json response.
+
+It might be a good idea to switch to full server side rendering and just serve up plain HTML.
+This will require dipping into something like PHP

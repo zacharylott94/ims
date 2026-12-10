@@ -2,3 +2,6 @@
 !Caddyfile
 !index.*
 !IMS_Documentation.org
+index.html.bak
+!frankenphp
+*~
