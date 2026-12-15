@@ -4,9 +4,28 @@
       table, th, td {
 	        border: 1px solid;
       }
+      .nologin {
+          color: darkorange;
+      }
+      .login {
+          color: darkgreen;
+      }
     </style>
     <script src="https://code.jquery.com/jquery-4.1.0.min.js" integrity="sha256-hjRvPkFLO1JGZFMXGrzdpG6TlsHDyjp4PQeqLWRcMzk=" crossorigin="anonymous"></script>
     <script> 
+      function login() {
+	        $.ajax({
+	            type: "POST",
+	            url: 'https://inventory/api/rpc/login',
+	            data: getPass(),
+	            success: (response) => {storeJWT(response); refreshLoginDisplay()},
+	            dataType: 'json'
+	        });
+
+          //send POST request for JWT
+          //If successful, store JWT in session
+          //Change display to show that we are logged in
+      }
       function constructTable(selector, list) {
           
           // Remove existing table content
@@ -51,41 +70,99 @@
           });
       }
       function showResponse(responseText, statusText, xhr, $form) {
-	        console.log('showResponse fires');
-	        console.log(responseText, xhr);
+	      //  console.log('showResponse fires');
+	      //  console.log(responseText, xhr);
 	        constructTable('#results',responseText);
 
       };
+      function getPass() {
+          return {
+              pass: $("#password").get(0).value
+          }
+      }
       function getData() {
 	        
 	        return {
 	            product: $("#product").get(0).value,
-	            loc: $("#loc").get(0).value
+	            inloc: $("#inloc").get(0).value,
+              toloc: $("#toloc").get(0).value,
+              newamount:$("#newamount").get(0).value
 	        }
       }
 
-      function submitQuery(){
+      function queryDecider(){
+          let data = getData()
+          console.log(data)
+          if (Object.values(data).filter((val)=> val != "").length == 4){
+              submitQuery("https://inventory/api/rpc/transfer",data)
+          }
+          else {
+              submitQuery('https://inventory/api/rpc/product_search',{product: data.product, inloc: data.inloc})
+          }
+      }
+      function submitQuery(url, data){
 	        $.ajax({
 	            type: "POST",
-	            url: 'https://inventory/api/rpc/product_search',
-	            data: getData(),
+	            url: url,
+	            data: data,
 	            success: showResponse,
 	            dataType: 'json'
 	        });
 
       }
+
+      function storeJWT(token){
+          sessionStorage.setItem("jwt", token)
+          console.log("token stored", token)
+      }
+      function fetchJWT(){
+          console.log("token fetched", sessionStorage.getItem("jwt"))
+          return sessionStorage.getItem("jwt")
+      }
+      function clearJWT(){
+          sessionStorage.removeItem("jwt")
+      }
       // wait for the DOM to be loaded 
       $(document).ready(function() { 
-	        document.getElementById("button").onclick = submitQuery;
+	        document.getElementById("button").onclick = queryDecider;
+          $("#passSubmit").click(login);
+          refreshLoginDisplay()
+          // IMPLEMENT: Check if there is a JWT. If so, set login status
 	    });
+
+      function noLoginDisplay() {
+          let el = $("#status")
+          el.addClass("nologin")
+          el.removeClass("login")
+          el.text("Not Logged In")
+      }
+      function yesLoginDisplay() {
+          let el = $("#status")
+          el.addClass("login")
+          el.removeClass("nologin")
+          el.text("Logged In")
+      }
+
+      function refreshLoginDisplay() {
+          if (fetchJWT() != null) {
+              yesLoginDisplay()
+              console.log("token found")
+          }
+          else {
+              noLoginDisplay()
+              console.log("token not found")
+          }
+      }
       
     </script> 
-  </head> 
+  </head>
+  <input type="password" id="password" name="password"><button id="passSubmit" type="button">Login</button> Status:<span id="status"></span>
   <table>
     <tr><th>Product</th><th>In Location</th><th>To Location</th><th>Count</th></tr>
-    <tr><td><input type="text" id="product" name="product"></td><td><input type="text" id="loc" name="loc"></td><td><input type="text" id="to" name="to"></td><td><input type="text" id="count" name="count"></td></tr>
+    <tr><td><input type="text" id="product" name="product"></td><td><input type="text" id="inloc" name="inloc"></td><td><input type="text" id="toloc" name="toloc"></td><td><input type="text" id="newamount" name="newamount"></td></tr>
   </table>
   <button id="button" type="button">Submit</button>
   <h1>Results</h1>
   <div id="results" class='results'>Results will appear here.</div> 
+<button id="passSubmit" onclick="fetchJWT()">Fetch</button> <button  type="button" onclick="storeJWT('test')">Store</button><button id="passSubmit" onclick="clearJWT()" type="button">clear</button>
 </html>

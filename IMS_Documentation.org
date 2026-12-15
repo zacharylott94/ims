@@ -1,4 +1,4 @@
-#+PROPERTY: header-args :database inventory
+#+PROPERTY: header-args :database inventory :results none
 * Scripts
 ** Clean Slate
 If we want a clean slate, we can drop the database and then recreate it
@@ -7,8 +7,6 @@ If we want a clean slate, we can drop the database and then recreate it
 dropdb --if-exists inventory;
 createdb inventory;
 #+end_src
-
-#+RESULTS: clean
 
 ** Generating Tables 
 Our table script that defines tables is below:
@@ -52,22 +50,13 @@ CREATE TABLE IF NOT EXISTS api.expiration (
   PRIMARY KEY(product_id,exp));
 #+end_src
 
-#+RESULTS: tables
-| CREATE SCHEMA |
-|---------------|
-| CREATE TABLE  |
-| CREATE TABLE  |
-| INSERT 0 3    |
-| CREATE TABLE  |
-| CREATE TABLE  |
-
 ** Roles
 This script sets up roles for the database
 #+NAME: roles
 #+begin_src sql
   -- Create our API roles
-  DROP ROLE web_anon;
-  CREATE ROLE web_anon NOLOGIN;
+  --DROP ROLE web_anon;
+  --CREATE ROLE web_anon NOLOGIN;
 
   GRANT USAGE ON SCHEMA api TO web_anon;
   GRANT SELECT ON api.products TO web_anon;
@@ -75,13 +64,13 @@ This script sets up roles for the database
   GRANT SELECT ON api.units TO web_anon;
 
   -- The authenticator role is used by PostgREST. It is not a user login.
-  DROP ROLE authenticator;
-  CREATE ROLE authenticator NOINHERIT LOGIN PASSWORD 'mysecretpassword'; --TODO: USE A BETTER PASSWORD, AND DON'T LEAVE THE PASSWORD IN A SCRIPT IN PLAIN TEXT
+  --DROP ROLE authenticator;
+  --CREATE ROLE authenticator NOINHERIT LOGIN PASSWORD 'mysecretpassword'; --TODO: USE A BETTER PASSWORD, AND DON'T LEAVE THE PASSWORD IN A SCRIPT IN PLAIN TEXT
   GRANT web_anon TO authenticator;
 
   -- The trusted user role is for gettin write access to the tables.
-  DROP ROLE trusted;
-  CREATE ROLE trusted NOLOGIN;
+  --DROP ROLE trusted;
+  --CREATE ROLE trusted NOLOGIN;
   GRANT trusted TO authenticator;
 
   GRANT USAGE ON SCHEMA api TO trusted;
@@ -89,53 +78,19 @@ This script sets up roles for the database
   GRANT ALL ON api.products TO trusted;
 
   -- User authentication
-  CREATE SCHEMA basic_auth;
-  CREATE TABLE basic_auth.users (
+  CREATE SCHEMA IF NOT EXISTS basic_auth;
+  CREATE TABLE IF NOT EXISTS basic_auth.users (
     username TEXT PRIMARY KEY,
     pass TEXT NOT NULL CHECK(length(pass) < 512),
     role NAME NOT NULL CHECK (length(role) < 512)
   );
 #+end_src
 
-#+RESULTS: roles
-| DROP ROLE     |
-|---------------|
-| CREATE ROLE   |
-| GRANT         |
-| GRANT         |
-| GRANT         |
-| GRANT         |
-| DROP ROLE     |
-| CREATE ROLE   |
-| GRANT ROLE    |
-| DROP ROLE     |
-| CREATE ROLE   |
-| GRANT ROLE    |
-| GRANT         |
-| GRANT         |
-| GRANT         |
-| CREATE SCHEMA |
-| CREATE TABLE  |
-
-#+RESULTS:
-|---|
-
 ** Database Functions
 This script generates/regenerates functions in the database
 #+NAME: dbfunctions
 #+begin_src sql
-  -- API functions
-  CREATE OR REPLACE FUNCTION api.login(left TEXT, right TEXT) RETURNS TEXT
-  AS
-  $$
-  BEGIN
-    RETURN left;
-  END;
-
-  $$
-  LANGUAGE PLPGSQL;
-
-  -- user role foreign key enforcement
+   -- user role foreign key enforcement
   CREATE OR REPLACE FUNCTION basic_auth.check_role_exists() returns trigger as $$
   BEGIN
     IF NOT EXISTS
@@ -176,34 +131,50 @@ This script generates/regenerates functions in the database
     EXECUTE PROCEDURE basic_auth.encrypt_pass();
 
   -- check password
-  CREATE OR REPLACE FUNCTION
-  basic_auth.user_role(username TEXT, pass TEXT) RETURNS NAME
-  LANGUAGE plpgsql AS $$
+  DROP FUNCTION IF EXISTS basic_auth.user_role;
+  CREATE OR REPLACE FUNCTION basic_auth.user_role(pass TEXT, OUT name record) LANGUAGE plpgsql strict AS $$
+  DECLARE
   BEGIN
-    RETURN (
-      SELECT role FROM basic_auth.users
-        WHERE users.username = user_role.username
-          AND users.pass = crypt(user_role.pass, users.pass)
-           );
-  END;
+    SELECT role FROM basic_auth.users into strict name
+        WHERE users.pass = crypt(user_role.pass, users.pass);
+   END;
   $$;
+
+  --API Functions
+  CREATE OR REPLACE FUNCTION api.transfer(product text, inloc text, toloc text, newAmount integer) Returns void AS
+  $$
+  DECLARE
+    found_product record;
+  BEGIN
+    -- Grab the product ID
+    select id into strict found_product from api.products where name ilike product;
+
+    -- Update the in location with a negative
+    insert into api.stock (product_id, location, amount) values (found_product.id, inloc, -newAmount) on conflict (product_id, location, unit) do update set amount = api.stock.amount - newAmount;
+
+    -- Update the to location with the positive
+    insert into api.stock (product_id, location, amount) values (found_product.id, toloc, newAmount) on conflict (product_id, location, unit) do update set amount = api.stock.amount + newAmount;    
+
+  END;
+  $$ LANGUAGE plpgsql;
 
   -- offer JSON Web Tokens
   CREATE EXTENSION IF NOT EXISTS pgjwt;
-  CREATE OR REPLACE FUNCTION api.jwt_test(OUT token TEXT) AS $$
-    SELECT public.sign(
-      row_to_json(r), 'reallyGoodPassword'
-    ) AS token
+  DROP FUNCTION IF exists api.login;
+  CREATE OR REPLACE FUNCTION api.login(pass TEXT) RETURNS text LANGUAGE sql security definer AS $$
+      SELECT public.sign(
+      row_to_json(r), 'reallyGoodPassword' -- needs to match the JWT secret in postgREST
+    ) AS text
     FROM ( 
       SELECT
-        'my_role'::TEXT as role,
+        basic_auth.user_role(pass) as role,
   	 extract(epoch from now())::integer + 300 AS exp
          ) r;
-  $$ LANGUAGE sql;
+    $$;
 
   -- Does a query on product name
   DROP FUNCTION IF EXISTS api.product_search;
-  CREATE OR REPLACE FUNCTION api.product_search(product TEXT, loc TEXT) RETURNS json AS $$
+  CREATE OR REPLACE FUNCTION api.product_search(product TEXT, inloc TEXT) RETURNS json AS $$
   SELECT
     json_agg(p) Product
   FROM (  
@@ -220,26 +191,11 @@ This script generates/regenerates functions in the database
     where
       api.products.name ilike ( SELECT CONCAT('%', product,'%') ) 
     AND
-      api.stock.location ilike ( SELECT CONCAT('%', loc, '%') )
+      api.stock.location ilike ( SELECT CONCAT('%', inloc, '%') )
     ) p;
   $$ LANGUAGE sql;
 
 #+end_src
-
-#+RESULTS: dbfunctions
-| CREATE FUNCTION  |
-|------------------|
-| CREATE FUNCTION  |
-| DROP TRIGGER     |
-| CREATE TRIGGER   |
-| CREATE EXTENSION |
-| CREATE FUNCTION  |
-| CREATE TRIGGER   |
-| CREATE FUNCTION  |
-| CREATE EXTENSION |
-| CREATE FUNCTION  |
-| DROP FUNCTION    |
-| CREATE FUNCTION  |
 
 ** Mock Data
 #+begin_src sql
@@ -256,11 +212,6 @@ INSERT INTO api.stock (product_id, location, amount) values
   (3, '13-01-02', 20),
   (4, '10-04-02', 10);
 #+end_src
-
-#+RESULTS:
-| INSERT 0 4 |
-|------------|
-| INSERT 0 5 |
 
 * The Tech Stack
 The Inventory Management System is comprised of three major technologies:
@@ -280,9 +231,9 @@ pgjwt :: used to generate JSON Web Tokens for authentication
 This is the API middleware. It exposes the *api* schema as a REST API that returns JSON objects.
 It was installed as a standalone binary from https://github.com/PostgREST/postgrest/releases/tag/v16.6
 
-** Caddy
+** Caddy/FrankenPHP
 This is the webserver. It serves two purposes:
-- It provides the frontend through a series of static files
+- It provides the frontend through a series of static files and PHP
 - It provides a self-signed reverse proxy to PostgREST so that login passwords are not
 sent over the network as plain text
 * Deployment
@@ -332,3 +283,51 @@ I will need to use some other jquery method to grab a json response.
 
 It might be a good idea to switch to full server side rendering and just serve up plain HTML.
 This will require dipping into something like PHP
+
+The solution to this problem was to instead target the Samsung Galaxy Tab A instead of the iPad 2
+
+** Transfer query 
+Brainstorming here on how to do a transfer query
+#+begin_src sql
+  DROP FUNCTION IF EXISTS transfer;
+
+#+end_src
+
+#+begin_src sql :results replace
+  -- Receive pens and pencils and put them on shelf 12-01-02
+  SELECT transfer('pencils', 'receiving', '12-01-02', 30);
+  SELECT transfer('pens', 'receiving', '12-01-02', 21);
+  SELECT * from api.stock;
+#+end_src
+
+#+RESULTS:
+|   transfer |           |      |        |
+|------------+-----------+------+--------|
+|            |           |      |        |
+|   transfer |           |      |        |
+|            |           |      |        |
+| product_id |  location | unit | amount |
+|          1 |  12-01-03 |    1 |     10 |
+|          2 |  12-02-02 |    1 |      5 |
+|          4 |  10-04-02 |    1 |     10 |
+|          3 | receiving |    1 |    -50 |
+|          3 |  10-01-02 |    1 |      0 |
+|          3 |  13-01-03 |    1 |      0 |
+|          3 |  13-01-02 |    1 |      0 |
+|          3 |  10-04-02 |    1 |     54 |
+|          1 | receiving |    1 |    -30 |
+|          1 |  12-01-02 |    1 |     30 |
+|          2 | receiving |    1 |    -21 |
+|          2 |  12-01-02 |    1 |     21 |
+
+#+RESULTS: OLD
+| product_id |  location | unit | amount |
+|------------+-----------+------+--------|
+|          1 |  12-01-03 |    1 |     10 |
+|          2 |  12-02-02 |    1 |      5 |
+|          4 |  10-04-02 |    1 |     10 |
+|          3 | receiving |    1 |    -50 |
+|          3 |  10-01-02 |    1 |      0 |
+|          3 |  13-01-03 |    1 |      0 |
+|          3 |  13-01-02 |    1 |      0 |
+|          3 |  10-04-02 |    1 |     54 |
