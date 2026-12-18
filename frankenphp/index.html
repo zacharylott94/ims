@@ -86,14 +86,14 @@
 	            product: $("#product").get(0).value,
 	            inloc: $("#inloc").get(0).value,
               toloc: $("#toloc").get(0).value,
-              newamount:$("#newamount").get(0).value
+              newamount:$("#newamount").get(0).value,
 	        }
       }
 
       function queryDecider(){
           let data = getData()
           console.log(data)
-          if (Object.values(data).filter((val)=> val != "").length == 4){
+          if (Object.values(data).filter((val)=> val != "").length > 2 ){
               submitQuery("https://inventory/api/rpc/transfer",data)
           }
           else {
@@ -106,7 +106,8 @@
 	            url: url,
 	            data: data,
 	            success: showResponse,
-	            dataType: 'json'
+	            dataType: 'json',
+              headers: {"Authorization": `Bearer ${fetchJWT()}`}
 	        });
 
       }

@@ -1,4 +1,5 @@
 #+PROPERTY: header-args :database inventory :results none
+
 * Scripts
 ** Clean Slate
 If we want a clean slate, we can drop the database and then recreate it
@@ -76,6 +77,9 @@ This script sets up roles for the database
   GRANT USAGE ON SCHEMA api TO trusted;
   GRANT ALL ON api.stock TO trusted;
   GRANT ALL ON api.products TO trusted;
+  GRANT ALL ON api.units to trusted;
+  GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA api TO trusted;
+
 
   -- User authentication
   CREATE SCHEMA IF NOT EXISTS basic_auth;
@@ -84,6 +88,46 @@ This script sets up roles for the database
     pass TEXT NOT NULL CHECK(length(pass) < 512),
     role NAME NOT NULL CHECK (length(role) < 512)
   );
+#+end_src
+
+** PostgREST JWT config
+These scripts are for setting up PostgREST to use the database for JWT secret storage over storing the secret in a plain text config file.
+
+#+begin_src sql
+-- create a dedicated schema, hidden from the API
+create schema postgrest;
+-- grant usage on this schema to the authenticator
+grant usage on schema postgrest to authenticator;
+#+end_src
+
+#+begin_src sql
+  -- Create table for holding our JWT secret
+  create schema if not exists private;
+  create table if not exists private.jwt (one_row_id bool default true primary key, secret text, constraint one_row_uni check (one_row_id));
+  grant usage on schema private to authenticator;
+  grant select on private.jwt to authenticator;
+  
+  -- Function for generating a new JWT secret
+  create or replace function private.generate_new_jwt() returns void as $$
+  begin
+    insert into private.jwt (secret) values ( (select md5(random()::text)) ) on conflict (one_row_id) do update set secret = EXCLUDED.secret;
+  end;
+  $$ language plpgsql;
+
+
+  -- Function for reloading postgrest configs
+  create or replace function postgrest.refresh()
+  returns void as $$
+     NOTIFY pgrst, 'reload config';
+  $$ language sql;
+
+
+  -- Function for setting up the JWT
+  create or replace function postgrest.pre_config()
+  returns void as $$
+    -- We cannot use the generate_and_set_jwt_secret function here because it would cause a reload loop
+    select set_config('pgrst.jwt_secret', (select (secret) from private.jwt) , true);
+  $$ language sql;
 #+end_src
 
 ** Database Functions
@@ -113,7 +157,6 @@ This script generates/regenerates functions in the database
 
   -- Password storage
   CREATE EXTENSION IF NOT EXISTS pgcrypto;
-
   CREATE OR REPLACE FUNCTION basic_auth.encrypt_pass() RETURNS TRIGGER AS $$
   BEGIN
     IF
@@ -132,7 +175,7 @@ This script generates/regenerates functions in the database
 
   -- check password
   DROP FUNCTION IF EXISTS basic_auth.user_role;
-  CREATE OR REPLACE FUNCTION basic_auth.user_role(pass TEXT, OUT name record) LANGUAGE plpgsql strict AS $$
+  CREATE OR REPLACE FUNCTION basic_auth.user_role(pass TEXT, OUT name text) LANGUAGE plpgsql strict AS $$
   DECLARE
   BEGIN
     SELECT role FROM basic_auth.users into strict name
@@ -140,8 +183,69 @@ This script generates/regenerates functions in the database
    END;
   $$;
 
-  --API Functions
-  CREATE OR REPLACE FUNCTION api.transfer(product text, inloc text, toloc text, newAmount integer) Returns void AS
+    --API Functions
+
+  -- offer JSON Web Tokens
+  CREATE EXTENSION IF NOT EXISTS pgjwt;
+  DROP FUNCTION IF exists api.login;
+  CREATE OR REPLACE FUNCTION api.login(pass TEXT) RETURNS text LANGUAGE sql security definer AS $$
+      SELECT public.sign(
+      row_to_json(r), (select secret from private.jwt)
+    ) AS text
+    FROM ( 
+      SELECT
+        basic_auth.user_role(pass) as role,
+  	 extract(epoch from now())::integer + 36000 AS exp
+         ) r;
+    $$;
+
+  -- Defines a type for the table structure the frontend expects
+  DROP TYPE IF EXISTS stocks cascade;
+  CREATE TYPE stocks AS (
+    name varchar(36)
+  , id integer
+  , location varchar(20)
+  , units varchar(12)
+  , amount integer
+  );
+
+ 
+  -- Does a join on products, stock, and units
+  drop function if exists stock_join;
+  CREATE OR REPLACE FUNCTION stock_join()
+  RETURNS table ( Like stocks )
+  AS $$
+    BEGIN
+    RETURN QUERY
+    select
+      api.products.name as "Product Name",
+      product_id "Product ID",
+      api.stock.location "Location",
+      api.units.name "Unit",
+      api.stock.amount "Amount"
+    from 
+      api.stock 
+      join api.products on api.products.id = api.stock.product_id 
+      join api.units on api.units.id = api.stock.unit;
+    END;
+  $$ LANGUAGE PLPGSQL;
+
+  -- Does a query on product name
+  DROP FUNCTION IF EXISTS api.product_search;
+  CREATE OR REPLACE FUNCTION api.product_search(product TEXT, inloc TEXT) RETURNS json AS $$
+  SELECT
+    json_agg(p) Product
+  FROM (  
+    select * from stock_join()
+    where
+      stock_join.name ilike ( SELECT CONCAT('%', product,'%') ) 
+    AND
+      stock_join.location ilike ( SELECT CONCAT('%', inloc, '%') )
+    ) p;
+  $$ LANGUAGE sql;
+
+  drop function if exists api.transfer;
+  CREATE OR REPLACE FUNCTION api.transfer(product text, inloc text, toloc text, newamount integer) Returns json AS
   $$
   DECLARE
     found_product record;
@@ -150,50 +254,17 @@ This script generates/regenerates functions in the database
     select id into strict found_product from api.products where name ilike product;
 
     -- Update the in location with a negative
-    insert into api.stock (product_id, location, amount) values (found_product.id, inloc, -newAmount) on conflict (product_id, location, unit) do update set amount = api.stock.amount - newAmount;
+    insert into api.stock (product_id, location, amount) values (found_product.id, inloc, -newamount) on conflict (product_id, location, unit) do update set amount = api.stock.amount - newamount;
 
     -- Update the to location with the positive
-    insert into api.stock (product_id, location, amount) values (found_product.id, toloc, newAmount) on conflict (product_id, location, unit) do update set amount = api.stock.amount + newAmount;    
+    insert into api.stock (product_id, location, amount) values (found_product.id, toloc, newamount) on conflict (product_id, location, unit) do update set amount = api.stock.amount + newamount;    
+
+    return (select json_agg(p) from ( select * from stock_join() where stock_join.name ILIKE product and ( stock_join.location = inloc or stock_join.location = toloc)  ) p);
 
   END;
   $$ LANGUAGE plpgsql;
 
-  -- offer JSON Web Tokens
-  CREATE EXTENSION IF NOT EXISTS pgjwt;
-  DROP FUNCTION IF exists api.login;
-  CREATE OR REPLACE FUNCTION api.login(pass TEXT) RETURNS text LANGUAGE sql security definer AS $$
-      SELECT public.sign(
-      row_to_json(r), 'reallyGoodPassword' -- needs to match the JWT secret in postgREST
-    ) AS text
-    FROM ( 
-      SELECT
-        basic_auth.user_role(pass) as role,
-  	 extract(epoch from now())::integer + 300 AS exp
-         ) r;
-    $$;
 
-  -- Does a query on product name
-  DROP FUNCTION IF EXISTS api.product_search;
-  CREATE OR REPLACE FUNCTION api.product_search(product TEXT, inloc TEXT) RETURNS json AS $$
-  SELECT
-    json_agg(p) Product
-  FROM (  
-    select
-      api.products.name as "Product Name",
-      product_id "Product ID",
-      location "Location",
-      api.units.name "Unit",
-      amount "Amount"
-    from 
-      api.stock 
-      join api.products on api.products.id = api.stock.product_id 
-      join api.units on api.units.id = api.stock.unit
-    where
-      api.products.name ilike ( SELECT CONCAT('%', product,'%') ) 
-    AND
-      api.stock.location ilike ( SELECT CONCAT('%', inloc, '%') )
-    ) p;
-  $$ LANGUAGE sql;
 
 #+end_src
 
