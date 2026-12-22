@@ -19,7 +19,13 @@
 	            url: 'https://inventory/api/rpc/login',
 	            data: getPass(),
 	            success: (response) => {storeJWT(response); refreshLoginDisplay()},
-	            dataType: 'json'
+	            dataType: 'json',
+              timeout:5000,
+              error: er => {
+                  let code = er?.responseJSON?.code
+                  code == "PT401" ? $("#loginError").text("Invalid Password: Try Again") : $("#loginError").text("Login Timed Out: Try Again")
+                  console.log(er)
+              },
 	        });
 
           //send POST request for JWT
@@ -94,20 +100,20 @@
           let data = getData()
           console.log(data)
           if (Object.values(data).filter((val)=> val != "").length > 2 ){
-              submitQuery("https://inventory/api/rpc/transfer",data)
+              submitQuery("https://inventory/api/rpc/transfer",data, true)
           }
           else {
               submitQuery('https://inventory/api/rpc/product_search',{product: data.product, inloc: data.inloc})
           }
       }
-      function submitQuery(url, data){
+      function submitQuery(url, data, header = false){
 	        $.ajax({
 	            type: "POST",
 	            url: url,
 	            data: data,
 	            success: showResponse,
 	            dataType: 'json',
-              headers: {"Authorization": `Bearer ${fetchJWT()}`}
+              headers: header ? {"Authorization": `Bearer ${fetchJWT()}`} : {},
 	        });
 
       }
@@ -122,6 +128,7 @@
       }
       function clearJWT(){
           sessionStorage.removeItem("jwt")
+          noLoginDisplay();
       }
       // wait for the DOM to be loaded 
       $(document).ready(function() { 
@@ -153,11 +160,14 @@
               noLoginDisplay()
               console.log("token not found")
           }
+          $("#password").val('');
+          $("#loginError").html('');
       }
       
     </script> 
   </head>
-  <input type="password" id="password" name="password"><button id="passSubmit" type="button">Login</button> Status:<span id="status"></span>
+  <input type="password" id="password" name="password"><button id="passSubmit" type="button">Login</button><button onclick="clearJWT()" type="button">Logout</button> Status:<span id="status"></span>
+  <div id="loginError" style="color: red;"></div>
   <table>
     <tr><th>Product</th><th>In Location</th><th>To Location</th><th>Count</th></tr>
     <tr><td><input type="text" id="product" name="product"></td><td><input type="text" id="inloc" name="inloc"></td><td><input type="text" id="toloc" name="toloc"></td><td><input type="text" id="newamount" name="newamount"></td></tr>
@@ -165,5 +175,5 @@
   <button id="button" type="button">Submit</button>
   <h1>Results</h1>
   <div id="results" class='results'>Results will appear here.</div> 
-<button id="passSubmit" onclick="fetchJWT()">Fetch</button> <button  type="button" onclick="storeJWT('test')">Store</button><button id="passSubmit" onclick="clearJWT()" type="button">clear</button>
+<button id="passSubmit" onclick="fetchJWT()">Fetch</button> <button  type="button" onclick="storeJWT('test')">Store</button>
 </html>

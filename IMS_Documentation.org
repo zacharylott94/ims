@@ -180,7 +180,7 @@ This script generates/regenerates functions in the database
   BEGIN
     SELECT role FROM basic_auth.users into strict name
         WHERE users.pass = crypt(user_role.pass, users.pass);
-   END;
+    END;
   $$;
 
     --API Functions
@@ -188,15 +188,21 @@ This script generates/regenerates functions in the database
   -- offer JSON Web Tokens
   CREATE EXTENSION IF NOT EXISTS pgjwt;
   DROP FUNCTION IF exists api.login;
-  CREATE OR REPLACE FUNCTION api.login(pass TEXT) RETURNS text LANGUAGE sql security definer AS $$
-      SELECT public.sign(
+  CREATE OR REPLACE FUNCTION api.login(pass TEXT, out token text) LANGUAGE plpgsql security definer AS $$
+   BEGIN
+       SELECT public.sign(
       row_to_json(r), (select secret from private.jwt)
-    ) AS text
+    ) into token
     FROM ( 
       SELECT
-        basic_auth.user_role(pass) as role,
+        basic_auth.user_role(pass) as  role,
   	 extract(epoch from now())::integer + 36000 AS exp
          ) r;
+    EXCEPTION WHEN SQLSTATE 'P0002' THEN RAISE sqlstate 'PT401' using
+  message = 'Invalid Password',
+  hint = 'Try Again';
+
+    end;
     $$;
 
   -- Defines a type for the table structure the frontend expects
@@ -209,7 +215,7 @@ This script generates/regenerates functions in the database
   , amount integer
   );
 
- 
+
   -- Does a join on products, stock, and units
   drop function if exists stock_join;
   CREATE OR REPLACE FUNCTION stock_join()
